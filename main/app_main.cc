@@ -110,6 +110,35 @@ static void control_ap_screen() {
     d.display();
 }
 
+// 连 WiFi 期间别黑屏（原 sketch 这里会显示 Last WiFi / Retry x/5）
+static void connecting_screen(const char* ssid) {
+    auto& d = eyes::Display();
+    d.clearDisplay();
+    d.setTextSize(1);
+    d.setTextColor(SSD1306_WHITE);
+    d.setCursor(0, 0);
+    d.println("正在连接 WiFi");
+    d.setCursor(0, 18);
+    d.println("SSID:");
+    d.setCursor(0, 28);
+    d.println(ssid);
+    d.setCursor(0, 48);
+    d.println("请稍候...");
+    d.display();
+}
+
+static void no_wifi_screen() {
+    auto& d = eyes::Display();
+    d.clearDisplay();
+    d.setTextSize(1);
+    d.setTextColor(SSD1306_WHITE);
+    d.setCursor(0, 0);
+    d.println("没有保存的 WiFi");
+    d.setCursor(0, 20);
+    d.println("即将开配网热点");
+    d.display();
+}
+
 extern "C" void app_main(void) {
     ESP_LOGI(TAG, "QUNKONG2.2 (IDF 6.1) 启动");
 
@@ -127,7 +156,17 @@ extern "C" void app_main(void) {
     cmd::Init();
 
     // 联机优先：先按存过的 WiFi 列表连（want_sta=false 表示用户明确要当热点单机）
-    bool connected = cfg::GetWantSta() && wifi::ConnectSaved(30000);
+    bool connected = false;
+    if (cfg::GetWantSta()) {
+        auto list = cfg::LoadWifiList();
+        if (list.empty()) {
+            no_wifi_screen();
+            vTaskDelay(pdMS_TO_TICKS(1200));
+        } else {
+            connecting_screen(list[0].ssid.c_str());
+            connected = wifi::ConnectSaved(30000);
+        }
+    }
 
     if (connected) {
         show_ip(wifi::Ip().c_str());

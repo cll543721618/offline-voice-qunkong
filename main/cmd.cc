@@ -34,6 +34,11 @@ int g_mood = MOOD_DEFAULT;
 
 unsigned long g_mode_last_ms = 0;
 
+// 跳舞：每个方向连续走 kDanceStepMs，方向无缝切换（中间完全不停）
+constexpr int kDanceStepMs = 500;
+int g_dance_combo = -1;
+int g_dance_step = 0;
+
 bool starts_with(const std::string& s, const char* p) {
     return s.rfind(p, 0) == 0;
 }
@@ -80,6 +85,13 @@ void enter_mode(cmd::MotorMode m) {
             eyes::SetCuriosity(true);
             eyes::SetIdleMode(true, 1, 3);
             break;
+        case cmd::MODE_DANCE:
+            // 进跳舞模式时打一行参数，方便确认线上跑的到底是哪一版
+            ESP_LOGI(TAG, "进入跳舞模式（连续舞步，每 %dms 换方向）", kDanceStepMs);
+            g_dance_combo = -1;
+            g_dance_step = 0;
+            eyes::SetMood(MOOD_HAPPY);
+            break;
         case cmd::MODE_CLOCK:
         case cmd::MODE_WEATHER_CLOCK:
             eyes::SetMood(MOOD_DEFAULT);
@@ -115,8 +127,6 @@ const DanceMove kDance[10][5] = {
     {{7, 12, 8, 10}, {5, 15, 10, 8}, {3, 15, 8, 10}, {8, 12, 8, 10}, {2, 15, 8, 10}},
 };
 
-int g_dance_combo = -1;
-int g_dance_step = 0;
 
 }  // namespace
 
@@ -257,20 +267,22 @@ void Tick() {
             break;
         }
         case MODE_DANCE: {
-            // 原版：5 个动作首尾相接（每个动作内部 15ms 转/8ms 停 抖 10 次），完了换下一套组合
-            if (!motor::Busy()) {
-                if (g_dance_combo < 0) { g_dance_combo = rand() % 10; g_dance_step = 0; }
-                const DanceMove& m = kDance[g_dance_combo][g_dance_step];
-                motor::Run(m.dir, m.t1, m.t2, m.steps);
-                if (++g_dance_step >= 5) { g_dance_step = 0; g_dance_combo = rand() % 10; }
+            // 连续舞步：每 kDanceStepMs 换一个方向，中间不停车（不是脉冲式的一转一停）
+            if (now - g_mode_last_ms >= (unsigned long)kDanceStepMs) {
                 g_mode_last_ms = now;
+                if (g_dance_combo < 0) { g_dance_combo = rand() % 10; g_dance_step = 0; }
+                const uint8_t dir = kDance[g_dance_combo][g_dance_step].dir;
+                ESP_LOGI(TAG, "dance 组合%d 动作%d/5 dir=%d 连续%dms", g_dance_combo,
+                         g_dance_step + 1, dir, kDanceStepMs);
+                motor::Ctrl(dir);
+                if (++g_dance_step >= 5) { g_dance_step = 0; g_dance_combo = rand() % 10; }
             }
             break;
         }
         case MODE_CURIOUS:
-            // 原版：随机小抽动 MOTOR(random(1,9), random(5,15), random(10,20), random(1,9))
+            // 随机方向小步挪动
             if (!motor::Busy()) {
-                motor::Run((uint8_t)(1 + rand() % 8), 5 + rand() % 11, 10 + rand() % 11, 1 + rand() % 9);
+                motor::Run((uint8_t)(1 + rand() % 8), kDanceStepMs, 100, 1 + rand() % 3);
             }
             break;
         case MODE_CLOCK:
