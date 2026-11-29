@@ -20,6 +20,7 @@ namespace {
 
 httpd_handle_t g_server = nullptr;
 bool g_ap_mode = false;
+bool g_leave_config = false;
 
 std::string page(std::string html, bool ap_mode) {
     // 控制页里两处运行期替换（原 sketch 用三元表达式拼的）
@@ -97,11 +98,11 @@ esp_err_t h_save(httpd_req_t* req) {
 }
 
 esp_err_t h_skip(httpd_req_t* req) {
-    send_text(req, "已跳过配网，设备重启后进入控制模式…");
-    cfg::SetConfigTimeoutMs(5000);
-    vTaskDelay(pdMS_TO_TICKS(300));
-    esp_restart();
-    return ESP_OK;
+    // 原版这里会重启进"控制热点"模式；这里不重启，直接让 app_main 切过去
+    cfg::SetWantSta(false);
+    g_leave_config = true;
+    ESP_LOGI(TAG, "用户跳过配网，转控制热点");
+    return send_text(req, "已跳过配网，正在切换到控制热点…");
 }
 
 esp_err_t h_motor_rev(httpd_req_t* req) {
@@ -164,8 +165,8 @@ esp_err_t ws_handler(httpd_req_t* req) {
 
 namespace web {
 
-void Start(bool ap_mode) {
-    g_ap_mode = ap_mode;
+void Start(bool config_mode) {
+    g_ap_mode = config_mode;
 
     httpd_config_t config = HTTPD_DEFAULT_CONFIG();
     config.max_uri_handlers = 40;
@@ -187,7 +188,8 @@ void Start(bool ap_mode) {
     static const httpd_uri_t u_rset = {"/R/set", HTTP_GET, h_motor_rev, nullptr};
     static const httpd_uri_t u_lget = {"/L/get", HTTP_GET, h_motor_state, nullptr};
     static const httpd_uri_t u_rget = {"/R/get", HTTP_GET, h_motor_state, nullptr};
-    static const httpd_uri_t u_ws = {"/ws", HTTP_GET, ws_handler, nullptr, false, true};
+    static const httpd_uri_t u_ws = {"/ws", HTTP_GET, ws_handler, nullptr,
+                                     /*is_websocket=*/true, /*handle_ws_control_frames=*/false};
 
     httpd_register_uri_handler(g_server, &u_root);
     httpd_register_uri_handler(g_server, &u_config);
@@ -217,7 +219,16 @@ void Start(bool ap_mode) {
         httpd_register_uri_handler(g_server, &cmd_uris[i]);
     }
 
-    ESP_LOGI(TAG, "http 服务器已启动（%s 模式）", ap_mode ? "配网 AP" : "控制 STA");
+    ESP_LOGI(TAG, "http 服务器已启动（%s 模式）", config_mode ? "配网 AP" : "控制");
 }
+
+void SetConfigMode(bool config_mode) {
+    g_ap_mode = config_mode;
+    ESP_LOGI(TAG, "首页切换为%s", config_mode ? "配网页" : "控制页");
+}
+
+bool LeaveConfigRequested() { return g_leave_config; }
+
+bool IsStarted() { return g_server != nullptr; }
 
 }  // namespace web

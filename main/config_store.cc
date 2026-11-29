@@ -55,6 +55,25 @@ void writeU8(const char* key, uint8_t v) {
     }
 }
 
+uint32_t readU32(const char* key, uint32_t def) {
+    nvs_handle_t h;
+    uint32_t v = def;
+    if (nvs_open(kNs, NVS_READONLY, &h) == ESP_OK) {
+        nvs_get_u32(h, key, &v);
+        nvs_close(h);
+    }
+    return v;
+}
+
+void writeU32(const char* key, uint32_t v) {
+    nvs_handle_t h;
+    if (nvs_open(kNs, NVS_READWRITE, &h) == ESP_OK) {
+        nvs_set_u32(h, key, v);
+        nvs_commit(h);
+        nvs_close(h);
+    }
+}
+
 }  // namespace
 
 namespace cfg {
@@ -115,23 +134,17 @@ bool GetRightRev() { return readU8("R", 0) != 0; }
 void SetLeftRev(bool v) { writeU8("L", v ? 1 : 0); }
 void SetRightRev(bool v) { writeU8("R", v ? 1 : 0); }
 
-uint32_t GetConfigTimeoutMs() {
-    nvs_handle_t h;
-    uint32_t v = 120000;
-    if (nvs_open(kNs, NVS_READONLY, &h) == ESP_OK) {
-        nvs_get_u32(h, "config_timeout", &v);
-        nvs_close(h);
-    }
-    return v;
-}
+uint32_t GetConfigTimeoutMs() { return readU32("config_timeout", 120000); }
 
-void SetConfigTimeoutMs(uint32_t v) {
-    nvs_handle_t h;
-    if (nvs_open(kNs, NVS_READWRITE, &h) == ESP_OK) {
-        nvs_set_u32(h, "config_timeout", v);
-        nvs_commit(h);
-        nvs_close(h);
-    }
-}
+void SetConfigTimeoutMs(uint32_t v) { writeU32("config_timeout", v); }
+
+// 默认 true：和设备出厂一个意思 —— 先去连路由器（群控）
+bool GetWantSta() { return readU8("want_sta", 1) != 0; }
+void SetWantSta(bool v) { writeU8("want_sta", v ? 1 : 0); }
+
+uint32_t GetTurnDelayMs() { return readU32("turn_t", 800); }
+uint32_t GetMoveDelayMs() { return readU32("move_t", 1800); }
+void SetTurnDelayMs(uint32_t v) { writeU32("turn_t", v); }
+void SetMoveDelayMs(uint32_t v) { writeU32("move_t", v); }
 
 }  // namespace cfg

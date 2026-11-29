@@ -19,6 +19,16 @@ enum MotorMode {
 void Init();
 void Execute(const std::string& cmd);
 
+// 显式开关（语音指令是"开X/关X"，网页是 toggle，共用同一份状态）
+enum Switch {
+    SW_CYCLOPS = 0,
+    SW_CURIOUS,
+    SW_AUTOBLINK,
+    SW_SWEAT,
+    SW_LIGHT,
+};
+void SetSwitch(Switch s, bool on);
+
 // 主循环里调（模式动画、时钟刷新）
 void Tick();
 

@@ -38,9 +38,14 @@ Arduino 工程 `C:\Users\PLL\Documents\Arduino\QUNKONG2.2`（esp32c3 / ESP32 Ard
 ## 启动流程
 
 1. NVS / 电机 / WiFi / OLED 初始化 → 开机画面（大字 + 抖音号）
-2. 有存过的 WiFi → 依次尝试连接（60 秒超时）
+2. 有存过的 WiFi → 依次尝试连接（每组最多 30 秒，**断线会自动重连 5 次**，同原 Arduino 的 `setAutoReconnect`）
    - 连上：屏幕显示 IP → 起 HTTP 服务器（控制页）+ NTP + 天气 + 群控 UDP + ASR 串口
-   - 连不上：开配网热点 **car_wifi**（192.168.4.1 + 强制门户）→ 只挂配网页，选 WiFi 保存后自动重启
+   - 连不上：开配网热点 **car_wifi**（192.168.4.1 + 强制门户，开放）
+     - 手机连上 → `http://192.168.4.1/` 选 WiFi 保存 → 存 NVS 后自动重启去连
+     - 点"跳过配网"或等 120 秒超时 → **自动切到控制热点**
+3. 控制热点（没网也能遥控）：**每逢佳节瘦三斤** / 密码 `373859925`，192.168.4.1，首页直接是控制页，
+   ASR 语音也照常工作。AP 模式 30 秒没客户端会重开一次热点（原 `checkWiFiAP()`）。
+4. NVS 里的 `want_sta` 记住"想连路由还是当热点"：网页 `/switchToAP` `/switchToSTA` 会写这个值再重启。
 
 ## 编译 / 烧录
 
@@ -70,3 +75,12 @@ tools/
    `httpd_uri_t` 字段初始化告警（`target_compile_options` 关掉）
 4. **cJSON 在 IDF 6 已不是内置组件** → 天气 JSON 改手写取值，避免引依赖
 5. `add_compile_options` 在 component CMakeLists 里不能用（"not scriptable"）→ 用 `target_compile_options`
+6. **`esp_wifi_set_config()` 在 STA 正在连接时会返回 `ESP_ERR_WIFI_STATE`**，
+   被 `ESP_ERROR_CHECK` 包着就是开机 abort 重启循环。
+   解决：`esp_wifi_set_storage(WIFI_STORAGE_RAM)`（不让驱动从 NVS 恢复旧配置自动开连）+
+   连接前 `esp_wifi_disconnect()` 反复掐到 idle 再设配置
+7. **`httpd_uri_t` 的 `is_websocket` 是第 5 个字段**：写成 `{"/ws", HTTP_GET, h, nullptr, false, true}`
+   实际是 `is_websocket=false, handle_ws_control_frames=true` → WebSocket 握手永远超时
+8. ASR 模块吐的是**两字母指令码**（TZ/QJ/HT/ZZ/YZ/ZQ/YQ/SM/BD/TS/TW/SZ/TQSZ/DY/SY/HK/HG/ZK/ZG/ZY/CK/CG/KH/XD/ZC/PB/FN/KX/KD/GD），
+   不是中文；前进/后退/转圈按 `move_t`（默认 1800ms）、左右转按 `turn_t`（默认 800ms）到时自动停车，
+   两个时长可在控制页"语音时长"里改（`/set_voice_times?t=&m=`）

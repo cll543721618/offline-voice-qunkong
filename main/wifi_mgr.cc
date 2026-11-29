@@ -24,14 +24,55 @@ constexpr int kBitFailed = BIT1;
 std::string g_ip;
 std::string g_ssid;
 bool g_inited = false;
+bool g_started = false;
+bool g_trying = false;          // 正在尝试连某组 WiFi：断线就自动重连
+int g_retry = 0;
+wifi_mode_t g_mode = WIFI_MODE_NULL;
+
+constexpr int kMaxRetry = 5;    // 原 sketch 的 WIFI_RETRY
+constexpr const char* kControlApSsid = "每逢佳节瘦三斤";
+constexpr const char* kControlApPwd = "373859925";
+
+// 切模式 / 首次启动的唯一入口：已经在跑就不再 start（重复 start 会返回 ESP_ERR_WIFI_STATE）
+void ensure_mode(wifi_mode_t mode) {
+    if (g_started && g_mode == mode) return;
+    if (!g_started) {
+        ESP_ERROR_CHECK(esp_wifi_set_mode(mode));
+        ESP_ERROR_CHECK(esp_wifi_start());
+    } else {
+        ESP_ERROR_CHECK(esp_wifi_set_mode(mode));   // 运行时切 AP/STA，驱动自己重启
+    }
+    g_mode = mode;
+    g_started = true;
+}
+
+// 连接前必须让 sta 处于 idle，否则 esp_wifi_set_config 返回 ESP_ERR_WIFI_STATE。
+// 开机时 WiFi 驱动会从 NVS(nvs.net80211) 恢复上次配置并自动开连，所以这里要反复掐。
+esp_err_t set_sta_config_settled(wifi_config_t* wc) {
+    esp_err_t err = ESP_FAIL;
+    for (int i = 0; i < 10; i++) {
+        esp_wifi_disconnect();
+        vTaskDelay(pdMS_TO_TICKS(100));
+        err = esp_wifi_set_config(WIFI_IF_STA, wc);
+        if (err == ESP_OK) return ESP_OK;
+    }
+    return err;
+}
 
 void on_wifi_event(void*, esp_event_base_t base, int32_t id, void* data) {
     if (base == WIFI_EVENT) {
         if (id == WIFI_EVENT_STA_START) {
-            esp_wifi_connect();
+            // 不在这里 connect：连接由 ConnectSaved 统一驱动，避免和驱动自动重连打架
         } else if (id == WIFI_EVENT_STA_DISCONNECTED) {
             g_ip.clear();
             if (g_evt) xEventGroupClearBits(g_evt, kBitConnected);
+            // 原 Arduino 版靠 WiFi.setAutoReconnect 自动重试，IDF 里要自己做：
+            // 认证超时/AP 忙都是可重试的，不重试就会像刚才那样一次失败就掉进配网
+            if (g_trying && g_retry < kMaxRetry) {
+                g_retry++;
+                ESP_LOGW(TAG, "断开，重连第 %d/%d 次", g_retry, kMaxRetry);
+                esp_wifi_connect();
+            }
         } else if (id == WIFI_EVENT_AP_STACONNECTED) {
             ESP_LOGI(TAG, "手机已连上配网热点");
         }
@@ -109,6 +150,9 @@ void Init() {
 
     wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
     ESP_ERROR_CHECK(esp_wifi_init(&cfg));
+    // 配置只放 RAM：配网记录我们自己存在 nvs(car_wifi) 里，
+    // 让驱动再从 nvs.net80211 恢复一份只会在开机时抢着自动连接（会跟 set_config 打架）
+    ESP_ERROR_CHECK(esp_wifi_set_storage(WIFI_STORAGE_RAM));
     ESP_ERROR_CHECK(esp_event_handler_instance_register(WIFI_EVENT, ESP_EVENT_ANY_ID,
                                                         on_wifi_event, nullptr, nullptr));
     ESP_ERROR_CHECK(esp_event_handler_instance_register(IP_EVENT, IP_EVENT_STA_GOT_IP,
@@ -123,8 +167,9 @@ bool ConnectSaved(uint32_t timeout_ms) {
         return false;
     }
 
-    ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
-    ESP_ERROR_CHECK(esp_wifi_start());
+    ensure_mode(WIFI_MODE_STA);
+
+    const uint32_t per_try = list.size() ? timeout_ms / (uint32_t)list.size() : timeout_ms;
 
     for (auto& e : list) {
         wifi_config_t wc = {};
@@ -134,12 +179,18 @@ bool ConnectSaved(uint32_t timeout_ms) {
 
         ESP_LOGI(TAG, "尝试连接 %s ...", e.ssid.c_str());
         xEventGroupClearBits(g_evt, kBitConnected | kBitFailed);
-        ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &wc));
-        esp_wifi_disconnect();
+        esp_err_t err = set_sta_config_settled(&wc);
+        if (err != ESP_OK) {
+            ESP_LOGE(TAG, "设置 %s 配置失败: %s", e.ssid.c_str(), esp_err_to_name(err));
+            continue;
+        }
+        g_trying = true;
+        g_retry = 0;
         esp_wifi_connect();
 
         EventBits_t bits = xEventGroupWaitBits(g_evt, kBitConnected | kBitFailed, pdFALSE, pdFALSE,
-                                              pdMS_TO_TICKS(timeout_ms / (list.size() ? list.size() : 1)));
+                                              pdMS_TO_TICKS(per_try ? per_try : 5000));
+        g_trying = false;
         if (bits & kBitConnected) {
             g_ssid = e.ssid;
             ESP_LOGI(TAG, "连接成功: %s (%s)", e.ssid.c_str(), g_ip.c_str());
@@ -158,13 +209,65 @@ void StartConfigAp(const char* ssid) {
     ap.ap.max_connection = 4;
     ap.ap.authmode = WIFI_AUTH_OPEN;
 
-    ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_AP));
-    ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_AP, &ap));
-    ESP_ERROR_CHECK(esp_wifi_start());
+    esp_wifi_disconnect();
+    ensure_mode(WIFI_MODE_AP);
+    esp_err_t err = esp_wifi_set_config(WIFI_IF_AP, &ap);
+    if (err != ESP_OK) ESP_LOGE(TAG, "配网 AP 配置失败: %s", esp_err_to_name(err));
 
     // 固定 AP 网段 192.168.4.1/24（esp_netif 默认就是这个，写死便于对齐原 sketch）
-    xTaskCreate(dns_task, "captive_dns", 3072, nullptr, 4, nullptr);
+    static bool dns_started = false;
+    if (!dns_started) {
+        dns_started = true;
+        xTaskCreate(dns_task, "captive_dns", 3072, nullptr, 4, nullptr);
+    }
     ESP_LOGI(TAG, "配网热点已开: %s  http://192.168.4.1/", ssid);
+}
+
+void StartControlAp() {
+    wifi_config_t ap = {};
+    strncpy((char*)ap.ap.ssid, kControlApSsid, sizeof(ap.ap.ssid) - 1);
+    ap.ap.ssid_len = strlen(kControlApSsid);
+    strncpy((char*)ap.ap.password, kControlApPwd, sizeof(ap.ap.password) - 1);
+    ap.ap.channel = 1;
+    ap.ap.max_connection = 4;
+    ap.ap.authmode = WIFI_AUTH_WPA2_PSK;
+
+    esp_wifi_disconnect();
+    ensure_mode(WIFI_MODE_AP);
+    // 改 AP 参数要先 stop，否则运行中的 softAP 会返回 ESP_ERR_WIFI_STATE
+    esp_wifi_stop();
+    esp_err_t err = esp_wifi_set_config(WIFI_IF_AP, &ap);
+    esp_wifi_start();
+    if (err != ESP_OK) ESP_LOGE(TAG, "控制 AP 配置失败: %s", esp_err_to_name(err));
+
+    static bool dns_started = false;
+    if (!dns_started) {
+        dns_started = true;
+        xTaskCreate(dns_task, "captive_dns", 3072, nullptr, 4, nullptr);
+    }
+    ESP_LOGI(TAG, "控制热点已开: %s  密码 %s  http://192.168.4.1/", kControlApSsid, kControlApPwd);
+}
+
+bool IsApMode() { return g_started && g_mode == WIFI_MODE_AP; }
+
+void ApKeepAlive() {
+    if (!IsApMode()) return;
+    static uint32_t last = 0;
+    uint32_t now = xTaskGetTickCount() * portTICK_PERIOD_MS;
+    if (last == 0) { last = now; return; }
+    if (now - last < 30000) return;
+
+    wifi_sta_list_t sta = {};
+    if (esp_wifi_ap_get_sta_list(&sta) == ESP_OK && sta.num > 0) return;
+
+    // 30 秒没人连 → 重开一次热点（原 checkWiFiAP()，ESP32 的 softAP 偶尔会静默失效）
+    last = now;
+    wifi_config_t ap = {};
+    if (esp_wifi_get_config(WIFI_IF_AP, &ap) != ESP_OK) return;
+    ESP_LOGW(TAG, "AP 30s 无客户端，重开热点");
+    esp_wifi_stop();
+    esp_wifi_set_config(WIFI_IF_AP, &ap);
+    esp_wifi_start();
 }
 
 bool IsConnected() { return !g_ip.empty(); }

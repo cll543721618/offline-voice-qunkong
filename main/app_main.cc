@@ -88,6 +88,22 @@ static void ap_screen() {
     d.display();
 }
 
+static void control_ap_screen() {
+    auto& d = eyes::Display();
+    d.clearDisplay();
+    d.setTextSize(1);
+    d.setTextColor(SSD1306_WHITE);
+    d.setCursor(0, 0);
+    d.println("小车控制AP");
+    d.setCursor(0, 16);
+    d.println("WiFi: 每逢佳节瘦三斤");
+    d.setCursor(0, 26);
+    d.println("PWD: 373859925");
+    d.setCursor(0, 44);
+    d.println("http://192.168.4.1");
+    d.display();
+}
+
 extern "C" void app_main(void) {
     ESP_LOGI(TAG, "QUNKONG2.2 (IDF 6.1) 启动");
 
@@ -104,13 +120,10 @@ extern "C" void app_main(void) {
     boot_screen();
     cmd::Init();
 
-    bool connected = wifi::ConnectSaved(60000);
-    if (!connected) {
-        ESP_LOGW(TAG, "没连上 WiFi，进入配网模式");
-        wifi::StartConfigAp("car_wifi");
-        ap_screen();
-        web::Start(true);
-    } else {
+    // 联机优先：先按存过的 WiFi 列表连（want_sta=false 表示用户明确要当热点单机）
+    bool connected = cfg::GetWantSta() && wifi::ConnectSaved(30000);
+
+    if (connected) {
         show_ip(wifi::Ip().c_str());
         vTaskDelay(pdMS_TO_TICKS(2500));
         web::Start(false);
@@ -118,6 +131,35 @@ extern "C" void app_main(void) {
         net_svc::FetchWeatherOnce();
         udpcmd::Start(12345);
         asr::Start(20, 21, 4800);
+    } else {
+        // 没连上：先给配网热点（仅首次配网时），超时/跳过就转控制热点
+        // config_timeout==5000 是"跳过配网"标记，直接进控制热点
+        const uint32_t cfg_timeout = cfg::GetConfigTimeoutMs();
+        if (cfg::GetWantSta() && cfg_timeout != 5000) {
+            ESP_LOGW(TAG, "没连上 WiFi，进配网模式（%lu 秒无操作转控制热点）",
+                     (unsigned long)(cfg_timeout / 1000));
+            wifi::StartConfigAp("car_wifi");
+            ap_screen();
+            web::Start(true);
+
+            uint32_t t0 = millis();
+            while (!web::LeaveConfigRequested() && millis() - t0 < cfg_timeout) {
+                wifi::ApKeepAlive();
+                vTaskDelay(pdMS_TO_TICKS(100));
+            }
+            if (web::LeaveConfigRequested()) {
+                cfg::SetWantSta(false);
+                ESP_LOGW(TAG, "用户跳过配网，以后直接进控制热点");
+            } else {
+                ESP_LOGW(TAG, "配网超时，转控制热点");
+            }
+        }
+
+        wifi::StartControlAp();
+        control_ap_screen();
+        if (!web::IsStarted()) web::Start(true);
+        web::SetConfigMode(false);   // 热点还是那个热点，但首页换成控制页
+        asr::Start(20, 21, 4800);    // 没网也能语音控制
     }
 
     uint32_t tick = 0;
@@ -125,9 +167,11 @@ extern "C" void app_main(void) {
         eyes::Update();
         motor::Update();
         cmd::Tick();
+        asr::Tick();
+        if (++tick % 10 == 0) wifi::ApKeepAlive();
         vTaskDelay(pdMS_TO_TICKS(10));
 
-        if (++tick % 100 == 0) {   // 1 秒心跳灯
+        if (tick % 100 == 0) {   // 1 秒心跳灯
             static bool on = false;
             on = !on;
             gpio_set_level((gpio_num_t)LED_PIN, on ? 1 : 0);
