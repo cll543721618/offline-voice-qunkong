@@ -1,5 +1,6 @@
 #include "web.h"
 
+#include <cstdio>
 #include <cstring>
 #include <string>
 
@@ -11,6 +12,7 @@
 
 #include "cmd.h"
 #include "config_store.h"
+#include "eyes.h"
 #include "web_pages.h"
 #include "wifi_mgr.h"
 
@@ -22,19 +24,56 @@ httpd_handle_t g_server = nullptr;
 bool g_ap_mode = false;
 bool g_leave_config = false;
 
-std::string page(std::string html, bool ap_mode) {
-    // 控制页里两处运行期替换（原 sketch 用三元表达式拼的）
-    if (!ap_mode) {
-        std::string mode_cls =
-            (cmd::GetMode() == cmd::MODE_CLOCK || cmd::GetMode() == cmd::MODE_WEATHER_CLOCK)
-                ? "active" : "";
-        std::string wlabel = (cmd::GetMode() == cmd::MODE_WEATHER_CLOCK) ? "天气时钟" : "时钟模式";
+std::string page(std::string html, bool config_mode) {
+    // 配网页没有运行期变量，直接发
+    if (config_mode) return html;
+
+    // 占位符 → 设备当前状态（原 sketch 是拼 HTML 时直接插变量值）
+    auto replace_all = [](std::string& s, const char* token, const std::string& val) {
         size_t p;
-        while ((p = html.find("{{MODE_CLOCK_ACTIVE}}")) != std::string::npos)
-            html.replace(p, strlen("{{MODE_CLOCK_ACTIVE}}"), mode_cls);
-        while ((p = html.find("{{WEATHER_CLOCK_LABEL}}")) != std::string::npos)
-            html.replace(p, strlen("{{WEATHER_CLOCK_LABEL}}"), wlabel);
-    }
+        const size_t tl = strlen(token);
+        while ((p = s.find(token)) != std::string::npos) s.replace(p, tl, val);
+    };
+    auto num = [](long v) { char b[16]; snprintf(b, sizeof(b), "%ld", v); return std::string(b); };
+    auto f2 = [](float v) { char b[16]; snprintf(b, sizeof(b), "%.2f", v); return std::string(b); };
+
+    const bool lock = cmd::GetPwmLock();
+    const cmd::MotorMode mode = cmd::GetMode();
+
+    replace_all(html, "{{MODE_BTN_TEXT}}",
+                cfg::GetWantSta() ? "切换到单机模式" : "切换到群控模式");
+    replace_all(html, "{{LOCK_CLASS}}", lock ? "locked" : "");
+    replace_all(html, "{{LOCK_TEXT}}", lock ? "已锁定" : "点击锁定");
+    replace_all(html, "{{PWM}}", num(cmd::GetPwm()));
+    replace_all(html, "{{PWM_DISABLED}}", lock ? "disabled" : "");
+    replace_all(html, "{{LEFT_PCT}}", num((long)(cmd::GetLeftFactor() * 100)));
+    replace_all(html, "{{LEFT_F}}", f2(cmd::GetLeftFactor()));
+    replace_all(html, "{{RIGHT_PCT}}", num((long)(cmd::GetRightFactor() * 100)));
+    replace_all(html, "{{RIGHT_F}}", f2(cmd::GetRightFactor()));
+
+    replace_all(html, "{{ACTIVE_SLEEP}}", mode == cmd::MODE_SLEEP ? "active" : "");
+    replace_all(html, "{{ACTIVE_WIGGLE}}", mode == cmd::MODE_WIGGLE ? "active" : "");
+    replace_all(html, "{{ACTIVE_CURIOUS}}", mode == cmd::MODE_CURIOUS ? "active" : "");
+    replace_all(html, "{{ACTIVE_DANCE}}", mode == cmd::MODE_DANCE ? "active" : "");
+    replace_all(html, "{{MODE_CLOCK_ACTIVE}}",
+                (mode == cmd::MODE_CLOCK || mode == cmd::MODE_WEATHER_CLOCK) ? "active" : "");
+    replace_all(html, "{{WEATHER_CLOCK_LABEL}}",
+                mode == cmd::MODE_WEATHER_CLOCK ? "天气时钟" : "时钟模式");
+
+    replace_all(html, "{{LIGHT_TEXT}}", cmd::GetSwitch(cmd::SW_LIGHT) ? "关灯" : "开灯");
+    replace_all(html, "{{CYCLOPS_TEXT}}", cmd::GetSwitch(cmd::SW_CYCLOPS) ? "独眼" : "双眼");
+    replace_all(html, "{{CURIOUS_TEXT}}", cmd::GetSwitch(cmd::SW_CURIOUS) ? "好奇开" : "好奇关");
+    replace_all(html, "{{BLINK_TEXT}}", cmd::GetSwitch(cmd::SW_AUTOBLINK) ? "眨眼开" : "眨眼关");
+    replace_all(html, "{{SWEAT_TEXT}}", cmd::GetSwitch(cmd::SW_SWEAT) ? "出汗开" : "出汗关");
+
+    const int mood = cmd::GetMood();
+    replace_all(html, "{{ACTIVE_MOOD_DEFAULT}}", mood == MOOD_DEFAULT ? "active" : "");
+    replace_all(html, "{{ACTIVE_MOOD_TIRED}}", mood == MOOD_TIRED ? "active" : "");
+    replace_all(html, "{{ACTIVE_MOOD_ANGRY}}", mood == MOOD_ANGRY ? "active" : "");
+    replace_all(html, "{{ACTIVE_MOOD_HAPPY}}", mood == MOOD_HAPPY ? "active" : "");
+
+    replace_all(html, "{{TURN_MS}}", num((long)cfg::GetTurnDelayMs()));
+    replace_all(html, "{{MOVE_MS}}", num((long)cfg::GetMoveDelayMs()));
     return html;
 }
 

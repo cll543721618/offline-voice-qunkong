@@ -170,6 +170,9 @@ bool Adafruit_SSD1306::begin(uint8_t vcc, uint8_t addr, bool reset) {
 
     esp_lcd_panel_reset(panel);
     esp_lcd_panel_init(panel);
+    // esp_lcd 默认发 0xA0/0xC0，Adafruit(原 sketch 用的) 是 0xA1/0xC8，
+    // 两者差 180°；屏是照 Arduino 版装的，所以这里把 X/Y 都反过来
+    esp_lcd_panel_mirror(panel, true, true);
     esp_lcd_panel_disp_on_off(panel, true);
 
     io_ = io;

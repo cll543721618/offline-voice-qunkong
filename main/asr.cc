@@ -1,8 +1,10 @@
 #include "asr.h"
 
+#include <cctype>
 #include <cstring>
 #include <string>
 
+#include <driver/gpio.h>
 #include <driver/uart.h>
 #include <esp_log.h>
 #include <freertos/FreeRTOS.h>
@@ -44,6 +46,12 @@ int lookup(const std::string& word) {
 }
 
 void handle_code(int code) {
+    // 原 sketch 里 0~6 这些"手动"指令都会先把 currentMotorMode 拨回遥控模式，
+    // 否则跳舞/摆动模式下电机状态机会继续抢电机 —— 所以"停止"一定得先切模式
+    if (code >= 0 && code <= 6) {
+        cmd::Execute("/mode/sleep");
+    }
+
     switch (code) {
         case 0:   // TZ 停
             motor::Ctrl(1);
@@ -118,15 +126,22 @@ void asr_task(void* arg) {
                 size_t b = line.find_first_not_of(" \t");
                 size_t e = line.find_last_not_of(" \t");
                 std::string word = (b == std::string::npos) ? "" : line.substr(b, e - b + 1);
-                if (!word.empty()) {
-                    int code = lookup(word);
+                bool ascii = !word.empty() && word.size() <= 8;
+                for (char c : word) {
+                    if ((unsigned char)c < 0x20 || (unsigned char)c > 0x7e) { ascii = false; break; }
+                }
+                if (ascii) {
+                    // 模块偶尔吐小写，统一转大写再查表
+                    std::string up = word;
+                    for (auto& c : up) c = (char)toupper((unsigned char)c);
+                    int code = lookup(up);
                     if (code >= 0) {
                         ESP_LOGI(TAG, "识别: %s → %d", word.c_str(), code);
                         handle_code(code);
                     } else {
                         ESP_LOGW(TAG, "未知词条: %s", word.c_str());
                     }
-                }
+                }   // 非 ASCII（RX 悬空时的噪声）直接丢掉，不刷日志
                 line.clear();
             }
             continue;
@@ -153,6 +168,8 @@ void Start(int rx_pin, int tx_pin, int baud) {
     ESP_ERROR_CHECK(uart_driver_install(port, 2048, 0, 0, nullptr, 0));
     ESP_ERROR_CHECK(uart_param_config(port, &c));
     ESP_ERROR_CHECK(uart_set_pin(port, tx_pin, rx_pin, UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE));
+    // 模块没接/没上电时 RX 悬空会狂收噪声，加个内部上拉稳住电平
+    gpio_set_pull_mode((gpio_num_t)rx_pin, GPIO_PULLUP_ONLY);
 
     ESP_LOGI(TAG, "ASR 串口: UART1 rx=%d tx=%d %dbps", rx_pin, tx_pin, baud);
     xTaskCreate(asr_task, "asr_rx", 4096, (void*)(intptr_t)port, 5, nullptr);

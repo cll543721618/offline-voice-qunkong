@@ -7,6 +7,7 @@
 #include <ctime>
 
 #include <esp_log.h>
+#include <esp_random.h>
 #include <esp_system.h>
 #include <driver/gpio.h>
 #include <freertos/FreeRTOS.h>
@@ -29,9 +30,9 @@ bool g_pwm_lock = false;
 float g_left_factor = 1.0f;
 float g_right_factor = 1.0f;
 bool g_cyclops = false, g_curious = false, g_autoblink = true, g_sweat = false, g_light = false;
+int g_mood = MOOD_DEFAULT;
 
 unsigned long g_mode_last_ms = 0;
-uint8_t g_dance_step = 0;
 
 bool starts_with(const std::string& s, const char* p) {
     return s.rfind(p, 0) == 0;
@@ -66,7 +67,6 @@ void enter_mode(cmd::MotorMode m) {
     motor::Stop();
     g_mode = m;
     g_mode_last_ms = millis();
-    g_dance_step = 0;
 
     switch (m) {
         case cmd::MODE_SLEEP:
@@ -94,11 +94,37 @@ void enter_mode(cmd::MotorMode m) {
     }
 }
 
+// 跳舞动作表：照原 sketch 的 10 套组合，每套 5 个动作（dir, 转 ms, 停 ms, 重复次数）
+struct DanceMove {
+    uint8_t dir;
+    uint8_t t1;
+    uint8_t t2;
+    uint8_t steps;
+};
+
+const DanceMove kDance[10][5] = {
+    {{2, 15, 8, 10}, {7, 12, 8, 10}, {4, 15, 10, 8}, {3, 15, 8, 10}, {9, 12, 8, 10}},
+    {{6, 12, 8, 10}, {2, 15, 8, 10}, {5, 15, 10, 8}, {9, 12, 8, 10}, {3, 15, 8, 10}},
+    {{4, 15, 10, 8}, {7, 12, 8, 10}, {2, 15, 8, 10}, {8, 12, 8, 10}, {3, 15, 8, 10}},
+    {{7, 12, 8, 10}, {4, 15, 10, 8}, {9, 12, 8, 10}, {2, 15, 8, 10}, {5, 15, 10, 8}},
+    {{3, 15, 8, 10}, {8, 12, 8, 10}, {5, 15, 10, 8}, {2, 15, 8, 10}, {6, 12, 8, 10}},
+    {{9, 12, 8, 10}, {3, 15, 8, 10}, {4, 15, 10, 8}, {7, 12, 8, 10}, {2, 15, 8, 10}},
+    {{4, 15, 10, 8}, {6, 12, 8, 10}, {2, 15, 8, 10}, {5, 15, 10, 8}, {9, 12, 8, 10}},
+    {{5, 15, 10, 8}, {7, 12, 8, 10}, {2, 15, 8, 10}, {4, 15, 10, 8}, {8, 12, 8, 10}},
+    {{6, 12, 8, 10}, {4, 15, 10, 8}, {3, 15, 8, 10}, {9, 12, 8, 10}, {2, 15, 8, 10}},
+    {{7, 12, 8, 10}, {5, 15, 10, 8}, {3, 15, 8, 10}, {8, 12, 8, 10}, {2, 15, 8, 10}},
+};
+
+int g_dance_combo = -1;
+int g_dance_step = 0;
+
 }  // namespace
 
 namespace cmd {
 
-void Init() {}
+void Init() {
+    srand((unsigned)esp_random());   // 每次开机的跳舞组合不一样
+}
 
 void SetSwitch(Switch s, bool on) {
     switch (s) {
@@ -143,10 +169,10 @@ void Execute(const std::string& cmdline) {
     if (cmdline == "/mode/weatherclock") { enter_mode(MODE_WEATHER_CLOCK); return; }
 
     // ---------------- 表情 ----------------
-    if (cmdline == "/mood_default") { eyes::SetMood(MOOD_DEFAULT); return; }
-    if (cmdline == "/mood_tired")   { eyes::SetMood(MOOD_TIRED); return; }
-    if (cmdline == "/mood_angry")   { eyes::SetMood(MOOD_ANGRY); return; }
-    if (cmdline == "/mood_happy")   { eyes::SetMood(MOOD_HAPPY); return; }
+    if (cmdline == "/mood_default") { g_mood = MOOD_DEFAULT; eyes::SetMood(MOOD_DEFAULT); return; }
+    if (cmdline == "/mood_tired")   { g_mood = MOOD_TIRED;   eyes::SetMood(MOOD_TIRED);   return; }
+    if (cmdline == "/mood_angry")   { g_mood = MOOD_ANGRY;   eyes::SetMood(MOOD_ANGRY);   return; }
+    if (cmdline == "/mood_happy")   { g_mood = MOOD_HAPPY;   eyes::SetMood(MOOD_HAPPY);   return; }
     if (cmdline == "/anim_laugh")   { eyes::Laugh(); return; }
     if (cmdline == "/anim_confused"){ eyes::Confused(); return; }
     if (cmdline == "/manual_blink") { eyes::Blink(); return; }
@@ -231,18 +257,20 @@ void Tick() {
             break;
         }
         case MODE_DANCE: {
-            static const uint8_t seq[] = {2, 4, 5, 3, 6, 7, 8, 9};
-            if (!motor::Busy() && now - g_mode_last_ms > 1200) {
-                motor::Run(seq[g_dance_step % (sizeof(seq) / sizeof(seq[0]))], 260, 160, 1);
-                g_dance_step++;
+            // 原版：5 个动作首尾相接（每个动作内部 15ms 转/8ms 停 抖 10 次），完了换下一套组合
+            if (!motor::Busy()) {
+                if (g_dance_combo < 0) { g_dance_combo = rand() % 10; g_dance_step = 0; }
+                const DanceMove& m = kDance[g_dance_combo][g_dance_step];
+                motor::Run(m.dir, m.t1, m.t2, m.steps);
+                if (++g_dance_step >= 5) { g_dance_step = 0; g_dance_combo = rand() % 10; }
                 g_mode_last_ms = now;
             }
             break;
         }
         case MODE_CURIOUS:
-            // 原版：随机小动作（1/20 概率触发）
-            if (!motor::Busy() && (rand() % 20) == 1) {
-                motor::Run((uint8_t)(2 + rand() % 8), 150, 400, 1);
+            // 原版：随机小抽动 MOTOR(random(1,9), random(5,15), random(10,20), random(1,9))
+            if (!motor::Busy()) {
+                motor::Run((uint8_t)(1 + rand() % 8), 5 + rand() % 11, 10 + rand() % 11, 1 + rand() % 9);
             }
             break;
         case MODE_CLOCK:
@@ -255,6 +283,19 @@ void Tick() {
 }
 
 MotorMode GetMode() { return g_mode; }
+
+bool GetSwitch(Switch s) {
+    switch (s) {
+        case SW_CYCLOPS:   return g_cyclops;
+        case SW_CURIOUS:   return g_curious;
+        case SW_AUTOBLINK: return g_autoblink;
+        case SW_SWEAT:     return g_sweat;
+        case SW_LIGHT:     return g_light;
+    }
+    return false;
+}
+
+int GetMood() { return g_mood; }
 bool GetPwmLock() { return g_pwm_lock; }
 int GetPwm() { return g_pwm; }
 float GetLeftFactor() { return g_left_factor; }

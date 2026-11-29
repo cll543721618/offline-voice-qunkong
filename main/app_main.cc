@@ -33,21 +33,27 @@ static void led_init() {
     gpio_set_level((gpio_num_t)LED_PIN, 0);
 }
 
-// 开机画面：大字 + 抖音号（与原 Arduino 版一致的味道）
+// 开机画面：完全照原 sketch（4+4 个 32x32 大字两行，再来"关闭/每逢"+"373859925"）
 static void boot_screen() {
     auto& d = eyes::Display();
-    d.clearDisplay();
-    d.drawBitmap(0, 16, cn_开, 128, 32, SSD1306_WHITE);
-    d.display();
-    vTaskDelay(pdMS_TO_TICKS(1200));
 
     d.clearDisplay();
     d.setTextSize(2);
     d.setTextColor(SSD1306_WHITE);
-    d.setCursor(10, 20);
+    d.drawBitmap(0, 0, cn_开, 128, 32, SSD1306_WHITE);
+    d.drawBitmap(0, 32, cn_严, 128, 32, SSD1306_WHITE);
+    d.display();
+    vTaskDelay(pdMS_TO_TICKS(2000));
+
+    d.clearDisplay();
+    d.setTextSize(2);
+    d.setTextColor(SSD1306_WHITE);
+    d.drawBitmap(24, 0, cn_关, 80, 16, SSD1306_WHITE);
+    d.drawBitmap(8, 24, cn_每, 112, 16, SSD1306_WHITE);
+    d.setCursor(10, 48);
     d.println("373859925");
     d.display();
-    vTaskDelay(pdMS_TO_TICKS(1200));
+    vTaskDelay(pdMS_TO_TICKS(2000));
 
     d.clearDisplay();
     d.display();
@@ -170,11 +176,5 @@ extern "C" void app_main(void) {
         asr::Tick();
         if (++tick % 10 == 0) wifi::ApKeepAlive();
         vTaskDelay(pdMS_TO_TICKS(10));
-
-        if (tick % 100 == 0) {   // 1 秒心跳灯
-            static bool on = false;
-            on = !on;
-            gpio_set_level((gpio_num_t)LED_PIN, on ? 1 : 0);
-        }
     }
 }

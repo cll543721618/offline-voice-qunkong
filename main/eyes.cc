@@ -21,6 +21,11 @@ namespace eyes {
 Adafruit_SSD1306& Display() { return disp(); }
 
 void Init() {
+    // 原 sketch 是 setup() 里单独 display.begin(SSD1306_SWITCHCAPVCC, 0x3C)，
+    // RoboEyes::begin() 只清缓冲、不初始化面板 —— 漏了这句屏上就是上电花屏
+    if (!disp().begin(SSD1306_SWITCHCAPVCC, 0x3C)) {
+        ESP_LOGE(TAG, "OLED 初始化失败，检查 SDA=%d SCL=%d / 地址 0x3C", 8, 9);
+    }
     roboEyes.begin(128, 64, 30);
     roboEyes.setDisplayColors(0, 1);
     roboEyes.setCyclops(false);

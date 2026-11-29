@@ -28,6 +28,10 @@ enum Switch {
     SW_LIGHT,
 };
 void SetSwitch(Switch s, bool on);
+bool GetSwitch(Switch s);
+
+// 当前表情（MOOD_DEFAULT/TIRED/ANGRY/HAPPY，见 eyes.h）
+int GetMood();
 
 // 主循环里调（模式动画、时钟刷新）
 void Tick();
