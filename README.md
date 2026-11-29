@@ -1,56 +1,72 @@
 # QUNKONG2.2 · ESP-IDF 6.1 移植版
 
 Arduino 工程 `C:\Users\PLL\Documents\Arduino\QUNKONG2.2`（esp32c3 / ESP32 Arduino core 3.3.7-cn）
-移植到 **VS Code + ESP-IDF 6.1** 的版本。
+移植到 **VS Code + ESP-IDF 6.1**。全部功能已搬完，编译通过（`qunkong.bin = 0x1041C0`，分区余量 66%）。
 
-## 现在能跑什么（阶段 1，已完成并编译通过）
+## 功能对照（原 Arduino 版 → 本工程）
 
-- SSD1306 128×64 OLED（I2C SDA=8 / SCL=9），用 **esp_lcd** 驱动 +
-  自己写的 `Adafruit_GFX` / `Adafruit_SSD1306` 兼容 shim（`adafruit_shim.*`）
-  → 原版 `FluxGarage_RoboEyes.h`、`CN_ComboFont.h` **几乎原样复用**（只改了 include）
-- RoboEyes 表情：自动眨眼 / 空闲漂移 / 表情切换 / 大笑 / 困惑 / 眨眼动画
-- 双电机（TB6612 式：L1=GPIO0 L2=GPIO1 R1=GPIO4 R2=GPIO3 STBY=GPIO10，5kHz/8bit PWM），
-  带原 sketch 那套「跑 t1ms / 停 t2ms / 重复 N 次」的非阻塞定时动作
-- 开机画面（大字 + 抖音号）、心跳 LED（GPIO7 慢闪）
-
-## 还没搬（后续阶段）
-
-| 阶段 | 内容 | 原 sketch 对应 |
+| 原实现 | 现在的实现 | 文件 |
 |---|---|---|
-| 2 | WiFi 多 SSID（存 NVS）+ 自动重连 + 配网热点（AP: car_wifi）+ 强制门户 DNS | `readAllWifiFromFlash` / `startWifiConfigMode` / `setupDNS` |
-| 3 | 网页控制：配网页（扫描/保存/跳过）、摇杆页 + **WebSocket** 实时控制、状态页 | `ESPAsyncWebServer` / `AsyncWebSocket` 那套 |
-| 4 | UDP 群控（端口 12345，局域网广播统一指令） | `handleUDPCommand` / `udpPacketBuffer` |
-| 5 | ASR 语音模块串口（UART1 @4800，RX=20 TX=21） | `ASR_Serial` / `processWebCommand` |
-| 6 | NTP 校时 + 天气（阿里云 NTP、和风/心知天气 HTTP） | `syncNtpTime` / `fetchWeatherOnce` / `cn_*` 天气字模 |
+| `Adafruit_SSD1306` + `Adafruit_GFX` | 自写 shim，底层 **esp_lcd SSD1306**（I2C SDA=8 SCL=9） | `adafruit_shim.cc/.h` |
+| `FluxGarage_RoboEyes.h`（Arduino 版） | **原样复用**，只改 include | `roboeyes.h` |
+| `CN_ComboFont.h`（53 个中文字模） | 原样复用 | `cn_font.h` |
+| `ledcAttach/ledcWrite` 双电机 | IDF `ledc`（5kHz/8bit，L1=0 L2=1 R1=4 R2=3 STBY=10） | `motor.cc/.h` |
+| `Preferences` 多 WiFi | NVS（`car_wifi` / `all_wifi` = `ssid|pwd,ssid|pwd`，最多 5 组） | `config_store.cc/.h` |
+| `WiFi.mode/softAP/dnsServer` | esp_wifi + esp_netif + **自制强制门户 DNS**（所有域名 → 192.168.4.1） | `wifi_mgr.cc/.h` |
+| `ESPAsyncWebServer` 配网页 | `esp_http_server`（`/`、`/config`、`/scanWifi`、`/save`、`/skip`、`/L|R/set|get`） | `web.cc` |
+| `AsyncWebSocket` 摇杆 | `esp_http_server` 的 **httpd_ws**（`/ws`） | `web.cc` |
+| 控制页 / 配网页 HTML | 用脚本从 .ino 里**原样抽出**（4.4KB + 15.8KB），运行期只替换 2 个占位符 | `web_pages.h`（+ `tools/*.py`） |
+| `WiFiUDP` 群控 12345 | lwip socket 广播监听 | `udp_cmd.cc` |
+| `ASR_Serial`（UART1 4800 RX20/TX21） | IDF `uart` 驱动 + 关键词表 | `asr.cc` |
+| `NTPClient` 校时 | `esp_sntp`（ntp.aliyun.com，东八区） | `ntp_weather.cc` |
+| 天气（心知 seniverse） | `esp_http_client` + 手写 JSON 取值 | `ntp_weather.cc` |
+| 时钟 / 天气时钟模式 | OLED 时钟页（时间/星期/日期/天气） | `clock_face.cc` |
+| `executeCommand()` 命令表 | 全套命令：`/joystick`、`/mode/*`、`/toggle_*`、`/mood_*`、`/anim_*`、`/updatePWM`、`/leftFactor`、`/rightFactor` | `cmd.cc` |
 
-## 编译
+## ⚠️ 天气 API Key 请用你自己的
+
+原 Arduino 工程里写死的是**博主本人的心知天气（seniverse）个人 Key**，移植时已删掉
+（用别人的 Key = 花别人账户的额度/账单）。要天气功能：
+
+1. https://www.seniverse.com/ 注册（免费版够用）→ 控制台拿 API Key
+2. 填进 `main/ntp_weather.cc` 里的
+   ```c
+   static const char* WEATHER_API_KEY = "";   // ← 填你自己的 Key
+   ```
+3. 重新编译烧录。Key 留空时程序照常跑，只是不显示天气（日志会提示）。
+
+## 启动流程
+
+1. NVS / 电机 / WiFi / OLED 初始化 → 开机画面（大字 + 抖音号）
+2. 有存过的 WiFi → 依次尝试连接（60 秒超时）
+   - 连上：屏幕显示 IP → 起 HTTP 服务器（控制页）+ NTP + 天气 + 群控 UDP + ASR 串口
+   - 连不上：开配网热点 **car_wifi**（192.168.4.1 + 强制门户）→ 只挂配网页，选 WiFi 保存后自动重启
+
+## 编译 / 烧录
 
 ```powershell
-$env:IDF_TOOLS_PATH = 'E:\Espressif\tools'
 & $env:ComSpec /c 'set IDF_TOOLS_PATH=E:\Espressif\tools&& call E:\Espressif\tools\frameworks\esp-idf-v6.1\export.bat >nul && cd /d E:\QUNKONG2.2_idf6 && idf.py build'
+idf.py -p COMxx flash monitor
 ```
 
-烧录：`idf.py -p COMxx flash monitor`
+## 目录
 
-## 文件地图
+```
+main/            # 源码（见上面表格）
+partitions.csv   # 4MB：nvs + phy_init + factory(3MB)
+sdkconfig.defaults
+tools/
+  extract_pages.py    # 从 Arduino .ino 抽 HTML → pages_raw/
+  make_web_pages.py   # pages_raw/ → main/web_pages.h
+```
 
-| 文件 | 作用 |
-|---|---|
-| `main/app_main.cc` | 入口：初始化顺序 + 主循环（原 `setup()` / `loop()`） |
-| `main/eyes.cc/.h` | RoboEyes + 中文字库的封装（原库是头文件级全局对象，只能单 TU 包含） |
-| `main/adafruit_shim.cc/.h` | Adafruit_GFX/SSD1306 → esp_lcd 的 shim（含圆角矩形/三角形/bitmap/5x7 文字） |
-| `main/glcdfont.h` | Adafruit 标准 5x7 字模（从 Arduino 库复制） |
-| `main/roboeyes.h` | 原 `FluxGarage_RoboEyes.h`（修了一处初始化顺序，见文件内注释） |
-| `main/cn_font.h` | 原 `CN_ComboFont.h`（53 个 16×16 中文字模 + 1 个 128×32 大字） |
-| `main/motor.cc/.h` | 双电机驱动 |
-| `main/arduino_compat.h` | `millis()` / `random()` / `PROGMEM` / `byte` 等最小兼容层 |
-| `partitions.csv` | 4MB flash：nvs + phy_init + factory(3MB) |
+改网页内容的话：改 `web_pages.h` 直接生效；或改原 .ino 后重跑上面两个脚本。
 
-## 移植时踩到的坑
+## 移植踩的坑
 
-1. **库头文件里的全局对象**：`roboeyes.h` 定义 `BGCOLOR/MAINCOLOR` 全局变量，
-   多 TU 包含会重复定义 → 只在 `eyes.cc` 里包含一次，外部走 `eyes::` 封装
-2. **类内初始化顺序**：`eyeLxDefault` 用到了声明在它后面的 `spaceBetweenDefault`，
-   GCC 直接 `-Werror=uninitialized` → 把 `spaceBetween*` 三个成员上移到 `eyeLxDefault` 之前
-3. **IDF 6 的 API**：`esp_random` 要 `#include <esp_random.h>`；`gpio_pin_t` 不存在，用 `gpio_num_t`；
-   `ledc_channel_config_t::intr_type` 已废弃（能编过，只是 warning）
+1. 库头文件的全局对象（`BGCOLOR/MAINCOLOR`）只能单 TU 包含 → 统一在 `eyes.cc` 包一层
+2. `roboeyes.h` 成员初始化顺序（`eyeLxDefault` 用了后面声明的 `spaceBetweenDefault`）→ 上移声明
+3. IDF 6 API：`esp_random.h`、`gpio_num_t`、`uart_port_t`、`esp_lcd_new_panel_io_i2c`（没有 `_v2`）、
+   `httpd_uri_t` 字段初始化告警（`target_compile_options` 关掉）
+4. **cJSON 在 IDF 6 已不是内置组件** → 天气 JSON 改手写取值，避免引依赖
+5. `add_compile_options` 在 component CMakeLists 里不能用（"not scriptable"）→ 用 `target_compile_options`
