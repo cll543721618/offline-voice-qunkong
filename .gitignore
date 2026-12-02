@@ -3,3 +3,9 @@ sdkconfig
 sdkconfig.old
 .vscode/
 *.log
+# ★ 2026-12-02 只上传源码：本地备份 / VS Code 历史 / 烧录产物不提交
+.history/
+_backup_*/
+*.espstudio.json
+*.bin
+*.zip
